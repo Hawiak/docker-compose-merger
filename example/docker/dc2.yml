@@ -1,0 +1,35 @@
+version: "3.9"
+
+services:
+  app:
+    image: my-app:latest
+    container_name: app
+    build: ./app
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      APP_NAME: myapp2
+    networks:
+      - default
+
+  db:
+    image: postgres:16
+    container_name: postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_PASSWORD: secret
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    networks:
+      - default
+
+networks:
+  default: {}
+
+volumes:
+  pg-data: {}

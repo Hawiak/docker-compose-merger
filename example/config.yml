@@ -1,0 +1,55 @@
+version: 1
+
+# Compose file paths are relative to THIS config file (or absolute).
+# The merged output is written next to this config file.
+# You can run this config from any directory:
+#   node /path/to/merge.js ./myproject/config.yml up
+#
+# All relative paths inside the referenced compose files (build contexts,
+# bind-mount sources, env_file paths) are automatically absolutized in the
+# merged output so they resolve correctly from any working directory.
+
+projects:
+
+  dc1:
+    file: ./docker/dc1.yml
+    naming:
+      strategy: suffix
+      value: "1"
+
+  dc2:
+    file: ./docker/dc2.yml
+    naming:
+      strategy: suffix
+      value: "2"
+
+networks:
+  merge:
+    shared:
+      - dc1.default
+      - dc2.default
+
+environment:
+  rewriteServiceNames: true
+  patterns:
+    - DB_HOST
+    - "*_HOST"
+    - "*_SERVICE"
+
+remove:
+  build: true
+
+overrides:
+  services:
+    dc1.app:
+      environment:
+        DEBUG: "true"
+
+# Default flags for docker compose commands.
+# These are prepended before any extra flags you pass on the CLI.
+run:
+  up:
+    - "-d"
+  logs:
+    - "-f"
+    - "--tail=100"

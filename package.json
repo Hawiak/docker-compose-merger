@@ -1,0 +1,16 @@
+{
+  "name": "docker-compose-merger",
+  "version": "1.0.0",
+  "description": "Merge multiple Docker Compose files into one",
+  "scripts": {
+    "build": "tsc",
+    "dev": "ts-node merge.ts"
+  },
+  "dependencies": {
+    "yaml": "^2.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "typescript": "^5.4.0"
+  }
+}

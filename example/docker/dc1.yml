@@ -1,0 +1,34 @@
+version: "3.9"
+
+services:
+  app:
+    image: my-app:latest
+    container_name: app
+    build: ./app
+    ports:
+      - "8080:8080"
+    depends_on:
+      - db
+    environment:
+      DB_HOST: db
+      APP_NAME: myapp
+    networks:
+      - default
+
+  db:
+    image: mysql:8
+    container_name: mysql
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: secret
+    volumes:
+      - mysql-data:/var/lib/mysql
+    networks:
+      - default
+
+networks:
+  default: {}
+
+volumes:
+  mysql-data: {}
