@@ -1,16 +1,52 @@
 {
   "name": "docker-compose-merger",
   "version": "1.0.0",
-  "description": "Merge multiple Docker Compose files into one",
+  "description": "Merge multiple Docker Compose files into one with service merging and network consolidation",
+  "main": "merge.js",
+  "bin": {
+    "dc-merge": "./bin/dc-merge.js"
+  },
   "scripts": {
     "build": "tsc",
-    "dev": "ts-node merge.ts"
+    "dev": "ts-node merge.ts",
+    "test": "echo \"No tests yet\" && exit 0"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Hawiak/docker-compose-merger.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Hawiak/docker-compose-merger/issues"
+  },
+  "homepage": "https://github.com/Hawiak/docker-compose-merger#readme",
+  "keywords": [
+    "docker",
+    "docker-compose",
+    "merge",
+    "microservices",
+    "devops",
+    "compose",
+    "orchestration",
+    "containers"
+  ],
+  "author": "Harm Akkerman <harm_akkerman@hotmail.com>",
+  "license": "MIT",
   "dependencies": {
     "yaml": "^2.4.0"
   },
   "devDependencies": {
-    "@types/node": "^20.0.0",
+    "@types/node": "^20.19.33",
     "typescript": "^5.4.0"
-  }
+  },
+  "engines": {
+    "node": ">=14.0.0"
+  },
+  "files": [
+    "bin/",
+    "merge.js",
+    "merge.ts",
+    "README.md",
+    "QUICKSTART.md",
+    "LICENSE"
+  ]
 }

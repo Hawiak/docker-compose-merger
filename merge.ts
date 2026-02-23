@@ -66,8 +66,20 @@ interface Config {
     // e.g. merge: { shared: ["dc1.default", "dc2.default"] }
     merge?: Record<string, string[]>;
   };
+  services?: {
+    // merge: { <merged-service-name>: [source1, source2, ...] }
+    // e.g. merge: { kafka1: ["gvrn_intake.kafka", "gvrn_task_api.kafka"] }
+    merge?: Record<string, string[]>;
+    // exclude: list of services to skip (e.g. ["gvrn_intake.test-db", "gvrn_intake.newman"])
+    exclude?: string[];
+  };
   environment?: EnvironmentConfig;
   remove?: Record<string, boolean>; // e.g. { build: true }
+  extends?: {
+    // Adds networks to services before merge
+    // e.g. "project.service": { networks: ["project.network"] }
+    services?: Record<string, { networks?: string[] }>;
+  };
   overrides?: {
     services?: Record<string, Record<string, unknown>>;
   };
@@ -183,6 +195,71 @@ function loadComposeFiles(config: Config, baseDir: string): LoadedProject[] {
 }
 
 // ============================================================
+// APPLY EXTENDS
+// ============================================================
+
+/**
+ * Applies extends configuration to services before the main merge.
+ * This allows adding networks to services using "project.service" notation.
+ * 
+ * Example extends config:
+ *   extends:
+ *     services:
+ *       gvrn_task_api.kafka:
+ *         networks: ["gvrn_intake.shared-network"]
+ */
+function applyExtends(config: Config, projects: LoadedProject[]): void {
+  if (!config.extends?.services) return;
+
+  for (const [sourceKey, extensions] of Object.entries(config.extends.services)) {
+    const [projectName, serviceName] = sourceKey.split(".");
+    
+    if (!projectName || !serviceName) {
+      console.warn(`Warning: Invalid extends key "${sourceKey}" - must be "project.service"`);
+      continue;
+    }
+
+    const project = projects.find((p) => p.name === projectName);
+    if (!project) {
+      console.warn(`Warning: Project "${projectName}" not found for extends key "${sourceKey}"`);
+      continue;
+    }
+
+    const service = project.compose.services?.[serviceName];
+    if (!service) {
+      console.warn(`Warning: Service "${serviceName}" not found in project "${projectName}"`);
+      continue;
+    }
+
+    // Apply network extensions
+    if (extensions.networks) {
+      if (!service.networks) {
+        service.networks = [];
+      }
+
+      if (Array.isArray(service.networks)) {
+        // Add networks to array, avoiding duplicates
+        for (const network of extensions.networks) {
+          // Extract just the network name (strip "project." prefix for local reference)
+          const networkName = network.includes(".") ? network.split(".")[1] : network;
+          if (!service.networks.includes(networkName)) {
+            service.networks.push(networkName);
+          }
+        }
+      } else {
+        // service.networks is an object with aliases/config
+        for (const network of extensions.networks) {
+          const networkName = network.includes(".") ? network.split(".")[1] : network;
+          if (!service.networks[networkName]) {
+            service.networks[networkName] = {};
+          }
+        }
+      }
+    }
+  }
+}
+
+// ============================================================
 // NAMING
 // ============================================================
 
@@ -228,14 +305,31 @@ function applyNaming(
 /**
  * Builds a flat map of "project.service" -> "renamedService".
  * This single source of truth is used throughout the merge.
+ * Handles service merges defined in config.services.merge.
  */
-function buildServiceMapping(projects: LoadedProject[]): Record<string, string> {
+function buildServiceMapping(
+  projects: LoadedProject[],
+  config: Config
+): Record<string, string> {
   const mapping: Record<string, string> = {};
 
+  // First, process explicitly merged services
+  for (const [mergedName, sources] of Object.entries(
+    config.services?.merge ?? {}
+  )) {
+    for (const source of Array.isArray(sources) ? sources : []) {
+      // source is e.g. "gvrn_intake.kafka"
+      mapping[source] = mergedName;
+    }
+  }
+
+  // Then, rename all remaining (non-merged) services
   for (const project of projects) {
     for (const serviceName of Object.keys(project.compose.services ?? {})) {
       const key = `${project.name}.${serviceName}`;
-      mapping[key] = applyNaming(project.name, serviceName, project.config.naming);
+      if (!mapping[key]) {
+        mapping[key] = applyNaming(project.name, serviceName, project.config.naming);
+      }
     }
   }
 
@@ -318,7 +412,27 @@ interface ParsedPort {
 
 /** Parses a port spec string into its components. */
 function parsePort(portSpec: string): ParsedPort {
-  const parts = portSpec.split(":");
+  // Handle environment variable interpolation: ${VAR:-default}:container
+  // Don't split on colons inside ${}
+  let parts: string[];
+  if (portSpec.includes('${')) {
+    // Find closing brace to avoid splitting inside env var
+    const braceEnd = portSpec.indexOf('}');
+    if (braceEnd !== -1) {
+      const envPart = portSpec.substring(0, braceEnd + 1);
+      const remaining = portSpec.substring(braceEnd + 1);
+      if (remaining.startsWith(':')) {
+        parts = [envPart, ...remaining.substring(1).split(':')];
+      } else {
+        parts = [envPart];
+      }
+    } else {
+      parts = portSpec.split(":");
+    }
+  } else {
+    parts = portSpec.split(":");
+  }
+
   let prefix: string | undefined;
   let hostStr: string;
   let containerStr: string;
@@ -327,7 +441,7 @@ function parsePort(portSpec: string): ParsedPort {
     // "127.0.0.1:8080:8080"
     [prefix, hostStr, containerStr] = parts;
   } else if (parts.length === 2) {
-    // "8080:8080"
+    // "8080:8080" or "${VAR:-8080}:8080"
     [hostStr, containerStr] = parts;
   } else {
     // "8080" – expose without host binding
@@ -335,8 +449,21 @@ function parsePort(portSpec: string): ParsedPort {
   }
 
   const [containerPort, protocol] = containerStr.split("/");
+  
+  // If hostStr contains env var syntax, parse the default value for port resolution
+  let hostPort = parseInt(hostStr, 10);
+  if (isNaN(hostPort) && hostStr.includes('${')) {
+    // Extract default from ${VAR:-default} syntax
+    const match = hostStr.match(/\$\{[^:}]+(:-(\d+))?\}/);
+    if (match && match[2]) {
+      hostPort = parseInt(match[2], 10);
+    } else {
+      hostPort = 0; // Can't determine port
+    }
+  }
+
   return {
-    host: parseInt(hostStr, 10),
+    host: hostPort,
     container: parseInt(containerPort, 10),
     protocol,
     prefix,
@@ -368,7 +495,8 @@ function resolvePorts(
   const portMapping: Record<string, PortMappingEntry> = {};
 
   for (const portSpec of ports) {
-    const parsed = parsePort(portSpec.toString());
+    const portSpecStr = portSpec.toString();
+    const parsed = parsePort(portSpecStr);
 
     // Find the lowest unused host port >= requested
     let assignedHost = parsed.host;
@@ -377,7 +505,15 @@ function resolvePorts(
     }
     usedPorts.add(assignedHost);
 
-    resolvedPorts.push(formatPort(parsed, assignedHost));
+    // If port was reassigned OR original spec didn't contain env vars, format normally
+    // Otherwise preserve the original spec with env var syntax
+    if (assignedHost !== parsed.host || !portSpecStr.includes('${')) {
+      resolvedPorts.push(formatPort(parsed, assignedHost));
+    } else {
+      // Preserve original spec with environment variable syntax
+      resolvedPorts.push(portSpecStr);
+    }
+
     portMapping[assignedHost.toString()] = {
       original: parsed.host,
       container: parsed.container,
@@ -810,6 +946,12 @@ function renameService(
     );
   }
 
+  // 8. Remove profiles so all services run by default
+  // Services with profiles are opt-in only, so we remove them to make all services run without --profile
+  if (service.profiles) {
+    delete service.profiles;
+  }
+
   return { service, portMapping };
 }
 
@@ -839,8 +981,11 @@ function runMerge(
   projects: LoadedProject[],
   outputDir: string
 ): void {
+  // Apply extends configuration before building mappings
+  applyExtends(config, projects);
+
   // Build all name mappings upfront for consistent cross-references
-  const serviceMapping = buildServiceMapping(projects);
+  const serviceMapping = buildServiceMapping(projects, config);
   const volumeMapping = buildVolumeMapping(projects);
   const { mergedNetworks, networkAssignments } = mergeNetworks(config, projects);
   const mergedVolumes = mergeVolumes(projects, volumeMapping);
@@ -854,13 +999,30 @@ function runMerge(
   const serviceMappingOutput: Record<string, ServiceMappingEntry> = {};
   const portMappingOutput: Record<string, Record<string, PortMappingEntry>> = {};
 
+  // Track which merged services we've already processed
+  const processedMergedServices = new Set<string>();
+  
+  // Build set of excluded services
+  const excludedServices = new Set<string>(config.services?.exclude ?? []);
+
   // Process projects in declaration order → deterministic port assignment
   for (const project of projects) {
     for (const [serviceName, originalService] of Object.entries(
       project.compose.services ?? {}
     )) {
       const sourceKey = `${project.name}.${serviceName}`;
+      
+      // Skip if this service is in the exclude list
+      if (excludedServices.has(sourceKey)) {
+        continue;
+      }
+      
       const renamedName = serviceMapping[sourceKey];
+
+      // Skip if this service has already been processed as part of a merge
+      if (processedMergedServices.has(renamedName)) {
+        continue;
+      }
 
       const { service, portMapping } = renameService(
         originalService,
@@ -875,6 +1037,9 @@ function runMerge(
       );
 
       mergedServices[renamedName] = service;
+
+      // Mark this merged service name as processed
+      processedMergedServices.add(renamedName);
 
       serviceMappingOutput[renamedName] = {
         source: sourceKey,

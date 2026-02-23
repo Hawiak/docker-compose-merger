@@ -1,0 +1,32 @@
+# Development files
+*.ts
+tsconfig.json
+.git/
+.gitignore
+
+# Example/test files
+config.yml
+docker-compose.merged.yml
+docker-compose.mapping.yml
+docker-compose.api.yaml
+example/
+
+# Node modules (installed from package.json)
+node_modules/
+
+# Documentation that's not needed in package
+EXTENDS.md
+
+# Build artifacts
+*.log
+npm-debug.log*
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
