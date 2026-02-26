@@ -112,6 +112,12 @@ Create a `config.yml` file:
 ```yaml
 version: 1
 
+# NEW: Merge projects together so services keep original names
+merge:
+  group_name:
+    - project_1
+    - project_2
+
 projects:
   project_name:
     file: path/to/docker-compose.yml
@@ -140,6 +146,30 @@ overrides:
 remove:
   build: true
 ```
+
+## Key Concepts
+
+### Project-Level Merging (NEW!)
+
+Merge entire compose files together so they can share service names:
+
+```yaml
+merge:
+  app_stack:
+    - api
+    - database
+```
+
+**Benefits:**
+- Services keep original names (`postgres`, `redis`, not `postgres1`, `redis1`)
+- Dependencies work without modification (`depends_on: [postgres]`)
+- Environment variables reference correct services (`DB_HOST: postgres`)
+- Only renames when actual conflicts exist
+
+**When to use:**
+- Combining an app with its database
+- Grouping related microservices
+- Avoiding hostname changes in environment variables
 
 ## Troubleshooting
 

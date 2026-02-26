@@ -1,45 +1,35 @@
 version: 1
 services:
-  app1:
-    source: dc1.app
-    originalName: app
-    containerName: app1
-  db1:
-    source: dc1.db
-    originalName: db
-    containerName: mysql1
-  app2:
-    source: dc2.app
-    originalName: app
-    containerName: app2
-  db2:
-    source: dc2.db
-    originalName: db
-    containerName: postgres2
+  api:
+    source: api.api
+    originalName: api
+    containerName: api
+  postgres:
+    source: infrastructure.postgres
+    originalName: postgres
+    containerName: postgres
+  redis:
+    source: infrastructure.redis
+    originalName: redis
+    containerName: redis
 ports:
-  app1:
-    "8080":
-      original: 8080
-      container: 8080
-  db1:
-    "3306":
-      original: 3306
-      container: 3306
-  app2:
-    "8081":
-      original: 8080
-      container: 8080
-  db2:
+  api:
+    "3000":
+      original: 3000
+      container: 3000
+  postgres:
     "5432":
       original: 5432
       container: 5432
+  redis:
+    "6379":
+      original: 6379
+      container: 6379
 volumes:
-  mysql-data1:
-    source: dc1.mysql-data
-  pg-data2:
-    source: dc2.pg-data
+  pg-data:
+    source: infrastructure.pg-data
 networks:
   shared:
     sources:
-      - dc1.default
-      - dc2.default
+      - api.default
+      - infrastructure.default

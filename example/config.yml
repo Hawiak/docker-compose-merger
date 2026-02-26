@@ -9,6 +9,17 @@ version: 1
 # bind-mount sources, env_file paths) are automatically absolutized in the
 # merged output so they resolve correctly from any working directory.
 
+# NEW FEATURE: Project-level merging
+# Group dc1 and dc2 together so they can share service names
+# This allows services to reference each other using original names
+# (e.g., DB_HOST: db works without renaming)
+# Comment out this section to see the old behavior where everything gets renamed
+
+# merge:
+#   shared_stack:
+#     - dc1
+#     - dc2
+
 projects:
 
   dc1:

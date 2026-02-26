@@ -1,0 +1,45 @@
+version: 1
+
+# This example demonstrates PROJECT-LEVEL MERGING
+# 
+# The 'api' and 'infrastructure' projects are merged together into 'app_stack'
+# This means services can reference each other by their original names:
+# - api depends_on: [postgres, redis] - works without renaming!
+# - DB_HOST: postgres - works without changing!
+# 
+# This is perfect for combining an app with its database/cache layer
+
+merge:
+  app_stack:
+    - api
+    - infrastructure
+
+projects:
+  api:
+    file: ./docker/api.yml
+    naming:
+      strategy: suffix
+      value: "1"
+  
+  infrastructure:
+    file: ./docker/infrastructure.yml
+    naming:
+      strategy: suffix
+      value: "1"
+
+networks:
+  merge:
+    shared:
+      - api.default
+      - infrastructure.default
+
+environment:
+  rewriteServiceNames: true
+  patterns:
+    - "*_HOST"
+
+run:
+  up:
+    - "-d"
+  logs:
+    - "-f"

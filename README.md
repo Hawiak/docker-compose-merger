@@ -4,13 +4,29 @@ A powerful tool for merging multiple Docker Compose files into a single unified 
 
 ## Features
 
+- **Project Merging**: Group multiple Docker Compose files to share service names without renaming
 - **Service Merging**: Combine duplicate services (kafka, databases, etc.) into single instances
 - **Network Consolidation**: Merge networks across projects for seamless inter-service communication
+- **Smart Renaming**: Only renames services when conflicts exist, preserving original dependencies
 - **Port Conflict Resolution**: Automatically resolves port conflicts by incrementing host ports
 - **Service Exclusion**: Filter out unwanted services (test, CI/CD services, etc.)
 - **Profile Management**: Automatically removes Docker Compose profiles for simplified deployment
 - **Environment Variable Rewriting**: Update service references in environment variables
 - **Provenance Tracking**: Generates mapping files showing which services came from which projects
+
+## The Problem This Solves
+
+**Before:** When running multiple compose files together, conflicting service names got renamed everywhere:
+- `db` → `db1`, `db2` (environment variables like `DB_HOST: db` break)
+- `redis` → `redis1`, `redis2` (dependencies like `depends_on: [redis]` break)
+- You had to manually update hostnames in every compose file
+
+**After:** With project-level merging:
+- Group related compose files (app + database)
+- Services keep their original names
+- `DB_HOST: postgres` works without modification
+- `depends_on: [postgres]` works without changes
+- Only renames when actual conflicts exist
 
 ## Installation
 
@@ -37,30 +53,30 @@ Use with `node merge.js` or through npm scripts.
 ```yaml
 version: 1
 
+# Merge projects together so they share service names
+merge:
+  app_stack:
+    - api
+    - database
+
 projects:
-  project_a:
-    file: ../project-a/docker-compose.yml
+  api:
+    file: ../api/docker-compose.yml
     naming:
       strategy: suffix
       value: "1"
   
-  project_b:
-    file: ../project-b/docker-compose.yml
+  database:
+    file: ../database/docker-compose.yml
     naming:
       strategy: suffix
-      value: "2"
+      value: "1"
 
 networks:
   merge:
     shared-network:
-      - project_a.default
-      - project_b.default
-
-services:
-  merge:
-    kafka1:
-      - project_a.kafka
-      - project_b.kafka
+      - api.default
+      - database.default
 ```
 
 2. Run the merge:
@@ -88,12 +104,75 @@ dc-merge config.yml up -d
 ```yaml
 version: 1
 
+# Optional: Merge projects together (keeps original service names)
+merge:
+  <group_name>:
+    - <project_1>
+    - <project_2>
+
 projects:
   <project_name>:
     file: <path_to_docker_compose_file>
     naming:
       strategy: suffix|prefix
       value: <string>
+```
+
+### Project Merging (NEW!)
+
+Group multiple Docker Compose files together so they can share service names and communicate seamlessly:
+
+```yaml
+version: 1
+
+merge:
+  app_stack:
+    - frontend
+    - backend
+    - database
+
+projects:
+  frontend:
+    file: ../frontend/docker-compose.yml
+    naming:
+      strategy: suffix
+      value: "1"
+  backend:
+    file: ../backend/docker-compose.yml
+    naming:
+      strategy: suffix
+      value: "1"
+  database:
+    file: ../database/docker-compose.yml
+    naming:
+      strategy: suffix
+      value: "1"
+```
+
+**How it works:**
+- Services in merged projects keep their original names (e.g., `api`, `db`, `redis`)
+- Dependencies work without modification (e.g., `depends_on: [db]` just works)
+- Environment variables reference the correct services (e.g., `DB_HOST: db`)
+- Only rename services when there's an actual conflict with services outside the group
+- Networks and volumes also preserve names within merged groups
+
+**Benefits:**
+- **No hostname changes needed**: Add an app to a database without changing DB_HOST
+- **Dependencies work out-of-the-box**: Service references remain valid
+- **Easier development**: Test multiple related services together as a unit
+- **Less configuration**: No need to update environment variables for merged stacks
+
+**Example use case:**
+You have an API service that depends on PostgreSQL and Redis. Instead of renaming everything:
+
+```yaml
+# Without project merge:
+# api1 → depends_on: [postgres1, redis1]
+# DB_HOST: postgres1 (need to change this!)
+
+# With project merge:
+# api → depends_on: [postgres, redis]
+# DB_HOST: postgres (works as-is!)
 ```
 
 ### Projects Section
@@ -270,7 +349,84 @@ ports:
 
 ## Examples
 
-### Example 1: Merge Two Microservices
+### Example 1: Merge App with Database (NEW!)
+
+The most common use case - merge an app and its database together:
+
+```yaml
+version: 1
+
+# Merge app and database so they can reference each other by original names
+merge:
+  app_stack:
+    - app
+    - database
+
+projects:
+  app:
+    file: ../app/docker-compose.yml
+    naming:
+      strategy: suffix
+      value: "1"
+  
+  database:
+    file: ../database/docker-compose.yml
+    naming:
+      strategy: suffix
+      value: "1"
+
+networks:
+  merge:
+    shared:
+      - app.default
+      - database.default
+
+environment:
+  rewriteServiceNames: true
+  patterns:
+    - "*_HOST"
+```
+
+**Result:**
+- App services can reference database by original name (`DB_HOST: postgres`)
+- No need to change hostnames or service references
+- All services share the same network
+
+### Example 2: Multiple Microservices with Conflicts
+
+```yaml
+version: 1
+
+# Merge service1 with database, but keep service2 separate
+merge:
+  stack1:
+    - service1
+    - database
+
+projects:
+  service1:
+    file: ../service1/docker-compose.yml
+    naming:
+      strategy: suffix
+      value: "1"
+  
+  service2:
+    file: ../service2/docker-compose.yml
+    naming:
+      strategy: suffix
+      value: "2"
+  
+  database:
+    file: ../database/docker-compose.yml
+    naming:
+      strategy: suffix
+      value: "1"
+
+# If service1 and service2 both have a 'redis' service,
+# only service2's redis will be renamed to 'redis2'
+```
+
+### Example 3: Merge Two Microservices
 
 ```yaml
 version: 1
@@ -377,16 +533,21 @@ overrides:
 
 1. **Load Projects**: Reads all specified Docker Compose files
 2. **Apply Extensions**: Adds networks or other config to services
-3. **Build Mappings**: Creates service and network name mappings
-4. **Process Services**: For each service:
+3. **Build Project Groups**: Groups projects that should be merged together
+4. **Collect Dependencies**: Analyzes service dependencies within each group
+5. **Build Mappings**: Creates service, network, and volume name mappings
+   - Services in merged project groups keep their original names
+   - Only renames when conflicts exist
+   - Services in standalone projects are renamed only if conflicts occur
+6. **Process Services**: For each service:
    - Skip if excluded
    - Skip if already processed (merged)
-   - Rename according to naming strategy
+   - Apply naming based on conflicts, not blindly
    - Rewrite references (networks, volumes, depends_on)
    - Resolve port conflicts
    - Remove profiles (optional)
-5. **Apply Overrides**: Final service modifications
-6. **Generate Output**: Write merged compose and mapping files
+7. **Apply Overrides**: Final service modifications
+8. **Generate Output**: Write merged compose and mapping files
 
 ## Port Conflict Resolution
 
@@ -425,9 +586,11 @@ The mapping file records these changes.
 
 **Problem**: `service X depends on undefined service Y`
 
-**Solution**: Merged services change names. Either:
-- Update depends_on in source files to use merged names
-- Remove depends_on (docker compose will start all services anyway)
+**Solution**: 
+- Use project-level merge to group related compose files together
+- Add projects to the same `merge` group so they share service names
+- For services outside the group, update depends_on to use renamed names
+- Or use service-level merge for specific shared dependencies
 
 ### Port conflicts
 

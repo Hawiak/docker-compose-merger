@@ -17,10 +17,43 @@
  *   docker-compose.merged.yml   – the merged compose file
  *   docker-compose.mapping.yml  – provenance / port mapping record
  */
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 Object.defineProperty(exports, "__esModule", { value: true });
-const fs = require("fs");
-const path = require("path");
-const yaml = require("yaml");
+const fs = __importStar(require("fs"));
+const path = __importStar(require("path"));
+const yaml = __importStar(require("yaml"));
 const child_process_1 = require("child_process");
 // ============================================================
 // LOAD CONFIG
@@ -50,7 +83,6 @@ function loadConfig(configPath) {
 // ============================================================
 function loadComposeFiles(config, baseDir) {
     return Object.entries(config.projects).map(([name, projectConfig]) => {
-        var _a;
         const filePath = path.resolve(baseDir, projectConfig.file);
         if (!fs.existsSync(filePath)) {
             throw new Error(`Compose file not found: ${filePath} (project "${name}")`);
@@ -66,7 +98,7 @@ function loadComposeFiles(config, baseDir) {
         if (!compose || typeof compose !== "object") {
             throw new Error(`Empty or invalid compose file: ${filePath}`);
         }
-        compose.services = (_a = compose.services) !== null && _a !== void 0 ? _a : {};
+        compose.services = compose.services ?? {};
         return { name, config: projectConfig, compose, dir: path.dirname(filePath) };
     });
 }
@@ -84,8 +116,7 @@ function loadComposeFiles(config, baseDir) {
  *         networks: ["gvrn_intake.shared-network"]
  */
 function applyExtends(config, projects) {
-    var _a, _b;
-    if (!((_a = config.extends) === null || _a === void 0 ? void 0 : _a.services))
+    if (!config.extends?.services)
         return;
     for (const [sourceKey, extensions] of Object.entries(config.extends.services)) {
         const [projectName, serviceName] = sourceKey.split(".");
@@ -98,7 +129,7 @@ function applyExtends(config, projects) {
             console.warn(`Warning: Project "${projectName}" not found for extends key "${sourceKey}"`);
             continue;
         }
-        const service = (_b = project.compose.services) === null || _b === void 0 ? void 0 : _b[serviceName];
+        const service = project.compose.services?.[serviceName];
         if (!service) {
             console.warn(`Warning: Service "${serviceName}" not found in project "${projectName}"`);
             continue;
@@ -138,20 +169,19 @@ function applyExtends(config, projects) {
  * Used uniformly for services, volumes, and networks.
  */
 function applyNaming(projectName, originalName, naming) {
-    var _a, _b, _c;
     switch (naming.strategy) {
         case "suffix":
             // "app" + "1"  ->  "app1"
-            return `${originalName}${(_a = naming.value) !== null && _a !== void 0 ? _a : projectName}`;
+            return `${originalName}${naming.value ?? projectName}`;
         case "prefix":
             // "dc1_" + "app"  ->  "dc1_app"
-            return `${(_b = naming.value) !== null && _b !== void 0 ? _b : projectName}_${originalName}`;
+            return `${naming.value ?? projectName}_${originalName}`;
         case "project":
             // "dc1" + "-" + "app"  ->  "dc1-app"
             return `${projectName}-${originalName}`;
         case "template": {
             // "{project}-{service}"  ->  "dc1-app"
-            const tpl = (_c = naming.template) !== null && _c !== void 0 ? _c : "{project}-{service}";
+            const tpl = naming.template ?? "{project}-{service}";
             return tpl
                 .replace("{project}", projectName)
                 .replace("{service}", originalName);
@@ -161,42 +191,172 @@ function applyNaming(projectName, originalName, naming) {
     }
 }
 // ============================================================
+// BUILD PROJECT GROUPS
+// ============================================================
+/**
+ * Groups projects based on the merge configuration.
+ * Projects in the same group share their services without renaming (except for conflicts).
+ * Returns: Map of project name -> merged group name
+ */
+function buildProjectGroups(config) {
+    const projectGroups = {};
+    for (const [groupName, projectNames] of Object.entries(config.merge ?? {})) {
+        for (const projectName of Array.isArray(projectNames) ? projectNames : []) {
+            projectGroups[projectName] = groupName;
+        }
+    }
+    return projectGroups;
+}
+/**
+ * Collects all service names and their dependencies within a group of projects.
+ * Used to determine which services need renaming to avoid conflicts.
+ */
+function collectGroupServices(projects, projectGroup, projectGroups) {
+    const services = new Set();
+    const dependencies = new Set();
+    for (const project of projects) {
+        if (projectGroups[project.name] !== projectGroup)
+            continue;
+        for (const [serviceName, service] of Object.entries(project.compose.services ?? {})) {
+            services.add(serviceName);
+            // Collect dependencies
+            if (service.depends_on) {
+                const deps = Array.isArray(service.depends_on)
+                    ? service.depends_on
+                    : Object.keys(service.depends_on);
+                deps.forEach(dep => dependencies.add(dep));
+            }
+        }
+    }
+    return { services, dependencies };
+}
+// ============================================================
 // BUILD SERVICE MAPPING
 // ============================================================
 /**
  * Builds a flat map of "project.service" -> "renamedService".
  * This single source of truth is used throughout the merge.
- * Handles service merges defined in config.services.merge.
+ * Handles:
+ * 1. Project-level merges (groups of projects that share service names)
+ * 2. Service-level merges (specific services that get merged)
+ * 3. Conflict resolution (only rename when necessary)
  */
 function buildServiceMapping(projects, config) {
-    var _a, _b, _c;
     const mapping = {};
-    // First, process explicitly merged services
-    for (const [mergedName, sources] of Object.entries((_b = (_a = config.services) === null || _a === void 0 ? void 0 : _a.merge) !== null && _b !== void 0 ? _b : {})) {
+    const projectGroups = buildProjectGroups(config);
+    // Track service names across all projects to detect conflicts
+    const serviceNameCounts = {}; // serviceName -> [project.service, ...]
+    for (const project of projects) {
+        for (const serviceName of Object.keys(project.compose.services ?? {})) {
+            if (!serviceNameCounts[serviceName]) {
+                serviceNameCounts[serviceName] = [];
+            }
+            serviceNameCounts[serviceName].push(`${project.name}.${serviceName}`);
+        }
+    }
+    // First, process explicitly merged services (service-level merges)
+    for (const [mergedName, sources] of Object.entries(config.services?.merge ?? {})) {
         for (const source of Array.isArray(sources) ? sources : []) {
             // source is e.g. "gvrn_intake.kafka"
             mapping[source] = mergedName;
         }
     }
-    // Then, rename all remaining (non-merged) services
+    // Then, process projects grouped together (project-level merges)
+    const processedGroups = new Set();
     for (const project of projects) {
-        for (const serviceName of Object.keys((_c = project.compose.services) !== null && _c !== void 0 ? _c : {})) {
+        const groupName = projectGroups[project.name];
+        if (groupName && !processedGroups.has(groupName)) {
+            processedGroups.add(groupName);
+            // Collect all services and dependencies in this group
+            const { services, dependencies } = collectGroupServices(projects, groupName, projectGroups);
+            // For services in merged projects:
+            // - Keep original name if no conflict within the group
+            // - Rename only if there's a conflict with another project outside the group
+            for (const project of projects) {
+                if (projectGroups[project.name] !== groupName)
+                    continue;
+                for (const serviceName of Object.keys(project.compose.services ?? {})) {
+                    const key = `${project.name}.${serviceName}`;
+                    // Skip if already mapped (e.g., by service-level merge)
+                    if (mapping[key])
+                        continue;
+                    // Count how many times this service name appears in the group
+                    const inGroupCount = serviceNameCounts[serviceName].filter(k => {
+                        const projName = k.split('.')[0];
+                        return projectGroups[projName] === groupName;
+                    }).length;
+                    // If service appears multiple times in the same group, we need to rename for uniqueness
+                    if (inGroupCount > 1) {
+                        mapping[key] = applyNaming(project.name, serviceName, project.config.naming);
+                    }
+                    else {
+                        // Keep original name for services in merged project groups
+                        mapping[key] = serviceName;
+                    }
+                }
+            }
+        }
+    }
+    // Finally, rename all remaining (non-merged) services from standalone projects
+    for (const project of projects) {
+        // Skip if project is part of a merged group (already handled above)
+        if (projectGroups[project.name])
+            continue;
+        for (const serviceName of Object.keys(project.compose.services ?? {})) {
             const key = `${project.name}.${serviceName}`;
             if (!mapping[key]) {
-                mapping[key] = applyNaming(project.name, serviceName, project.config.naming);
+                // Check if this service name conflicts with any other project
+                const conflicts = serviceNameCounts[serviceName].length > 1;
+                if (conflicts) {
+                    // Rename to avoid conflict
+                    mapping[key] = applyNaming(project.name, serviceName, project.config.naming);
+                }
+                else {
+                    // No conflict, keep original name
+                    mapping[key] = serviceName;
+                }
             }
         }
     }
     return mapping;
 }
 /** Builds a map of "project.volume" -> "renamedVolume". */
-function buildVolumeMapping(projects) {
-    var _a;
+function buildVolumeMapping(projects, projectGroups) {
     const mapping = {};
+    const volumeNameCounts = {};
+    // Count volume name occurrences
     for (const project of projects) {
-        for (const volumeName of Object.keys((_a = project.compose.volumes) !== null && _a !== void 0 ? _a : {})) {
+        for (const volumeName of Object.keys(project.compose.volumes ?? {})) {
+            if (!volumeNameCounts[volumeName]) {
+                volumeNameCounts[volumeName] = [];
+            }
+            volumeNameCounts[volumeName].push(`${project.name}.${volumeName}`);
+        }
+    }
+    for (const project of projects) {
+        for (const volumeName of Object.keys(project.compose.volumes ?? {})) {
             const key = `${project.name}.${volumeName}`;
-            mapping[key] = applyNaming(project.name, volumeName, project.config.naming);
+            const groupName = projectGroups[project.name];
+            // If in a merged group, keep original name unless there's a conflict within the group
+            if (groupName) {
+                const inGroupCount = volumeNameCounts[volumeName].filter(k => {
+                    const projName = k.split('.')[0];
+                    return projectGroups[projName] === groupName;
+                }).length;
+                if (inGroupCount > 1) {
+                    mapping[key] = applyNaming(project.name, volumeName, project.config.naming);
+                }
+                else {
+                    mapping[key] = volumeName;
+                }
+            }
+            else {
+                // Standalone project: only rename if there's a conflict
+                const conflicts = volumeNameCounts[volumeName].length > 1;
+                mapping[key] = conflicts
+                    ? applyNaming(project.name, volumeName, project.config.naming)
+                    : volumeName;
+            }
         }
     }
     return mapping;
@@ -223,7 +383,7 @@ function rewriteContainerName(originalContainerName, renamedServiceName, project
  * Supports both the array form ["db"] and the map form { db: { condition: "..." } }.
  */
 function rewriteDepends(dependsOn, projectName, serviceMapping) {
-    const resolve = (dep) => { var _a; return (_a = serviceMapping[`${projectName}.${dep}`]) !== null && _a !== void 0 ? _a : dep; };
+    const resolve = (dep) => serviceMapping[`${projectName}.${dep}`] ?? dep;
     if (Array.isArray(dependsOn)) {
         return dependsOn.map(resolve);
     }
@@ -345,26 +505,53 @@ function resolvePorts(ports, usedPorts) {
  * Also returns networkAssignments: "project.network" -> merged network name,
  * used when rewriting individual service network references.
  */
-function mergeNetworks(config, projects) {
-    var _a, _b, _c;
+function mergeNetworks(config, projects, projectGroups) {
     const mergedNetworks = {};
     const networkAssignments = {};
+    const networkNameCounts = {};
+    // Count network name occurrences
+    for (const project of projects) {
+        for (const networkName of Object.keys(project.compose.networks ?? {})) {
+            if (!networkNameCounts[networkName]) {
+                networkNameCounts[networkName] = [];
+            }
+            networkNameCounts[networkName].push(`${project.name}.${networkName}`);
+        }
+    }
     // Process explicitly shared network merges defined in config
-    for (const [mergedName, sources] of Object.entries((_b = (_a = config.networks) === null || _a === void 0 ? void 0 : _a.merge) !== null && _b !== void 0 ? _b : {})) {
+    for (const [mergedName, sources] of Object.entries(config.networks?.merge ?? {})) {
         mergedNetworks[mergedName] = {};
         for (const source of Array.isArray(sources) ? sources : []) {
             // source is e.g. "dc1.default"
             networkAssignments[source] = mergedName;
         }
     }
-    // Rename all remaining (non-shared) project networks to avoid collisions
+    // Rename remaining networks, respecting project groups
     for (const project of projects) {
-        for (const [networkName, networkConfig] of Object.entries((_c = project.compose.networks) !== null && _c !== void 0 ? _c : {})) {
+        for (const [networkName, networkConfig] of Object.entries(project.compose.networks ?? {})) {
             const key = `${project.name}.${networkName}`;
             if (!networkAssignments[key]) {
-                const renamed = applyNaming(project.name, networkName, project.config.naming);
+                const groupName = projectGroups[project.name];
+                let renamed;
+                if (groupName) {
+                    // In a merged group: keep original name unless there's a conflict within the group
+                    const inGroupCount = networkNameCounts[networkName].filter(k => {
+                        const projName = k.split('.')[0];
+                        return projectGroups[projName] === groupName;
+                    }).length;
+                    renamed = inGroupCount > 1
+                        ? applyNaming(project.name, networkName, project.config.naming)
+                        : networkName;
+                }
+                else {
+                    // Standalone project: only rename if there's a conflict
+                    const conflicts = networkNameCounts[networkName].length > 1;
+                    renamed = conflicts
+                        ? applyNaming(project.name, networkName, project.config.naming)
+                        : networkName;
+                }
                 networkAssignments[key] = renamed;
-                mergedNetworks[renamed] = networkConfig !== null && networkConfig !== void 0 ? networkConfig : {};
+                mergedNetworks[renamed] = networkConfig ?? {};
             }
         }
     }
@@ -377,12 +564,11 @@ function mergeNetworks(config, projects) {
  * Builds the top-level volumes section, renaming all volumes to avoid collisions.
  */
 function mergeVolumes(projects, volumeMapping) {
-    var _a;
     const merged = {};
     for (const project of projects) {
-        for (const [volumeName, volumeConfig] of Object.entries((_a = project.compose.volumes) !== null && _a !== void 0 ? _a : {})) {
+        for (const [volumeName, volumeConfig] of Object.entries(project.compose.volumes ?? {})) {
             const renamedVolume = volumeMapping[`${project.name}.${volumeName}`];
-            merged[renamedVolume] = volumeConfig !== null && volumeConfig !== void 0 ? volumeConfig : {};
+            merged[renamedVolume] = volumeConfig ?? {};
         }
     }
     return merged;
@@ -411,7 +597,7 @@ function rewriteServiceVolumes(volumes, volumeMapping, projectName) {
  * Rewrites network references inside a service definition to their merged names.
  */
 function rewriteServiceNetworks(networks, projectName, networkAssignments) {
-    const resolve = (n) => { var _a; return (_a = networkAssignments[`${projectName}.${n}`]) !== null && _a !== void 0 ? _a : n; };
+    const resolve = (n) => networkAssignments[`${projectName}.${n}`] ?? n;
     if (Array.isArray(networks)) {
         return networks.map(resolve);
     }
@@ -441,7 +627,6 @@ function matchesPattern(pattern, key) {
  * Example:  DB_HOST=db  →  DB_HOST=db1
  */
 function rewriteEnvironment(environment, envConfig, serviceMapping, projectName) {
-    var _a;
     if (!envConfig.rewriteServiceNames)
         return environment;
     // Build a map of original service name -> renamed name for this project only
@@ -454,9 +639,9 @@ function rewriteEnvironment(environment, envConfig, serviceMapping, projectName)
             localMap[svcName] = renamed;
         }
     }
-    const patterns = (_a = envConfig.patterns) !== null && _a !== void 0 ? _a : [];
+    const patterns = envConfig.patterns ?? [];
     const shouldRewrite = (key) => patterns.length === 0 || patterns.some((p) => matchesPattern(p, key));
-    const rewriteValue = (value) => { var _a; return (_a = localMap[value]) !== null && _a !== void 0 ? _a : value; };
+    const rewriteValue = (value) => localMap[value] ?? value;
     if (Array.isArray(environment)) {
         return environment.map((entry) => {
             const eqIdx = entry.indexOf("=");
@@ -508,7 +693,7 @@ function deepMerge(target, source) {
  * Override keys use the "project.service" format, e.g. "dc1.app".
  */
 function applyOverrides(mergedServices, overrides, serviceMapping) {
-    if (!(overrides === null || overrides === void 0 ? void 0 : overrides.services))
+    if (!overrides?.services)
         return;
     for (const [sourceKey, overrideConfig] of Object.entries(overrides.services)) {
         const renamedName = serviceMapping[sourceKey];
@@ -546,7 +731,6 @@ function isRelativePath(p) {
  *   - env_file (string or array of strings / {path, required} objects)
  */
 function absolutizePaths(service, composeDir) {
-    var _a;
     // --- build ---
     if (typeof service.build === "string") {
         if (isRelativePath(service.build)) {
@@ -566,7 +750,7 @@ function absolutizePaths(service, composeDir) {
     // Short syntax: "source:target" or "source:target:options"
     // Only rewrite when source looks like a relative path (starts with . or ..)
     // Named volumes (e.g. "myvolume:/data") are handled separately by rewriteServiceVolumes.
-    if ((_a = service.volumes) === null || _a === void 0 ? void 0 : _a.length) {
+    if (service.volumes?.length) {
         service.volumes = service.volumes.map((spec) => {
             const parts = spec.split(":");
             const source = parts[0];
@@ -606,7 +790,6 @@ function absolutizePaths(service, composeDir) {
  * along with its resolved port mapping.
  */
 function renameService(originalService, serviceName, renamedServiceName, project, serviceMapping, volumeMapping, networkAssignments, usedPorts, config) {
-    var _a, _b;
     // Deep clone so we never mutate the parsed compose input
     const service = JSON.parse(JSON.stringify(originalService));
     let portMapping = {};
@@ -623,7 +806,7 @@ function renameService(originalService, serviceName, renamedServiceName, project
         service.depends_on = rewriteDepends(service.depends_on, project.name, serviceMapping);
     }
     // 4. Resolve port conflicts
-    if ((_a = service.ports) === null || _a === void 0 ? void 0 : _a.length) {
+    if (service.ports?.length) {
         const result = resolvePorts(service.ports, usedPorts);
         service.ports = result.resolvedPorts;
         portMapping = result.portMapping;
@@ -641,7 +824,7 @@ function renameService(originalService, serviceName, renamedServiceName, project
         }
     }
     // 6. Rewrite named volume references
-    if ((_b = service.volumes) === null || _b === void 0 ? void 0 : _b.length) {
+    if (service.volumes?.length) {
         service.volumes = rewriteServiceVolumes(service.volumes, volumeMapping, project.name);
     }
     // 7. Optionally rewrite environment variable values
@@ -670,13 +853,14 @@ function writeMappingFile(mappingFile, outputPath) {
 // MAIN PIPELINE
 // ============================================================
 function runMerge(config, projects, outputDir) {
-    var _a, _b, _c, _d, _e;
     // Apply extends configuration before building mappings
     applyExtends(config, projects);
+    // Build project groups for merged compose files
+    const projectGroups = buildProjectGroups(config);
     // Build all name mappings upfront for consistent cross-references
     const serviceMapping = buildServiceMapping(projects, config);
-    const volumeMapping = buildVolumeMapping(projects);
-    const { mergedNetworks, networkAssignments } = mergeNetworks(config, projects);
+    const volumeMapping = buildVolumeMapping(projects, projectGroups);
+    const { mergedNetworks, networkAssignments } = mergeNetworks(config, projects, projectGroups);
     const mergedVolumes = mergeVolumes(projects, volumeMapping);
     // usedPorts tracks claimed host ports across all services (no global mutable
     // state – passed explicitly through the call chain)
@@ -688,10 +872,10 @@ function runMerge(config, projects, outputDir) {
     // Track which merged services we've already processed
     const processedMergedServices = new Set();
     // Build set of excluded services
-    const excludedServices = new Set((_b = (_a = config.services) === null || _a === void 0 ? void 0 : _a.exclude) !== null && _b !== void 0 ? _b : []);
+    const excludedServices = new Set(config.services?.exclude ?? []);
     // Process projects in declaration order → deterministic port assignment
     for (const project of projects) {
-        for (const [serviceName, originalService] of Object.entries((_c = project.compose.services) !== null && _c !== void 0 ? _c : {})) {
+        for (const [serviceName, originalService] of Object.entries(project.compose.services ?? {})) {
             const sourceKey = `${project.name}.${serviceName}`;
             // Skip if this service is in the exclude list
             if (excludedServices.has(sourceKey)) {
@@ -719,7 +903,7 @@ function runMerge(config, projects, outputDir) {
     // Overrides are applied after all services are in place
     applyOverrides(mergedServices, config.overrides, serviceMapping);
     // Assemble the merged compose document
-    const version = (_c = (_b = projects.find((p) => p.compose.version)) === null || _b === void 0 ? void 0 : _b.compose.version) !== null && _c !== void 0 ? _c : "3";
+    const version = projects.find((p) => p.compose.version)?.compose.version ?? "3";
     const mergedCompose = {
         version,
         services: mergedServices,
@@ -734,18 +918,24 @@ function runMerge(config, projects, outputDir) {
         volumeMappingOutput[renamedVolume] = { source: key };
     }
     const networkMappingOutput = {};
-    for (const [mergedName, sources] of Object.entries((_e = (_d = config.networks) === null || _d === void 0 ? void 0 : _d.merge) !== null && _e !== void 0 ? _e : {})) {
+    for (const [mergedName, sources] of Object.entries(config.networks?.merge ?? {})) {
         networkMappingOutput[mergedName] = {
             sources: Array.isArray(sources) ? sources : [],
         };
     }
-    const mappingFile = Object.assign(Object.assign(Object.assign({ version: 1, services: serviceMappingOutput }, (Object.keys(portMappingOutput).length > 0 && {
-        ports: portMappingOutput,
-    })), (Object.keys(volumeMappingOutput).length > 0 && {
-        volumes: volumeMappingOutput,
-    })), (Object.keys(networkMappingOutput).length > 0 && {
-        networks: networkMappingOutput,
-    }));
+    const mappingFile = {
+        version: 1,
+        services: serviceMappingOutput,
+        ...(Object.keys(portMappingOutput).length > 0 && {
+            ports: portMappingOutput,
+        }),
+        ...(Object.keys(volumeMappingOutput).length > 0 && {
+            volumes: volumeMappingOutput,
+        }),
+        ...(Object.keys(networkMappingOutput).length > 0 && {
+            networks: networkMappingOutput,
+        }),
+    };
     writeOutput(mergedCompose, path.join(outputDir, "docker-compose.merged.yml"));
     writeMappingFile(mappingFile, path.join(outputDir, "docker-compose.mapping.yml"));
 }
@@ -761,7 +951,6 @@ function runMerge(config, projects, outputDir) {
  * stdio is inherited so all docker compose output streams directly to the terminal.
  */
 function runDockerCompose(mergedFilePath, command, defaultArgs, extraArgs) {
-    var _a;
     const args = [
         "compose",
         "-f", mergedFilePath,
@@ -776,13 +965,12 @@ function runDockerCompose(mergedFilePath, command, defaultArgs, extraArgs) {
         process.exit(1);
     }
     // Mirror docker compose's exit code
-    process.exit((_a = result.status) !== null && _a !== void 0 ? _a : 0);
+    process.exit(result.status ?? 0);
 }
 // ============================================================
 // ENTRY POINT
 // ============================================================
 function main() {
-    var _a, _b;
     const [, , configArg, command, ...extraArgs] = process.argv;
     if (!configArg) {
         console.error("Usage: node merge.js <config.yml> [command] [flags...]");
@@ -813,7 +1001,7 @@ function main() {
     }
     // If a docker compose command was given, run it against the merged file
     if (command) {
-        const defaultArgs = (_b = (_a = config.run) === null || _a === void 0 ? void 0 : _a[command]) !== null && _b !== void 0 ? _b : [];
+        const defaultArgs = config.run?.[command] ?? [];
         runDockerCompose(mergedFilePath, command, defaultArgs, extraArgs);
     }
 }

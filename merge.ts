@@ -61,6 +61,9 @@ type RunConfig = Record<string, string[]>;
 interface Config {
   version: number;
   projects: Record<string, ProjectConfig>;
+  // merge: groups of projects to merge together without renaming
+  // e.g. merge: { app_stack: ["api", "database"], monitoring: ["prometheus", "grafana"] }
+  merge?: Record<string, string[]>;
   networks?: {
     // merge: { <merged-network-name>: [source1, source2, ...] }
     // e.g. merge: { shared: ["dc1.default", "dc2.default"] }
@@ -299,21 +302,92 @@ function applyNaming(
 }
 
 // ============================================================
+// BUILD PROJECT GROUPS
+// ============================================================
+
+/**
+ * Groups projects based on the merge configuration.
+ * Projects in the same group share their services without renaming (except for conflicts).
+ * Returns: Map of project name -> merged group name
+ */
+function buildProjectGroups(config: Config): Record<string, string> {
+  const projectGroups: Record<string, string> = {};
+  
+  for (const [groupName, projectNames] of Object.entries(config.merge ?? {})) {
+    for (const projectName of Array.isArray(projectNames) ? projectNames : []) {
+      projectGroups[projectName] = groupName;
+    }
+  }
+  
+  return projectGroups;
+}
+
+/**
+ * Collects all service names and their dependencies within a group of projects.
+ * Used to determine which services need renaming to avoid conflicts.
+ */
+function collectGroupServices(
+  projects: LoadedProject[],
+  projectGroup: string,
+  projectGroups: Record<string, string>
+): {
+  services: Set<string>; // service names in this group
+  dependencies: Set<string>; // all depends_on references
+} {
+  const services = new Set<string>();
+  const dependencies = new Set<string>();
+  
+  for (const project of projects) {
+    if (projectGroups[project.name] !== projectGroup) continue;
+    
+    for (const [serviceName, service] of Object.entries(project.compose.services ?? {})) {
+      services.add(serviceName);
+      
+      // Collect dependencies
+      if (service.depends_on) {
+        const deps = Array.isArray(service.depends_on) 
+          ? service.depends_on 
+          : Object.keys(service.depends_on);
+        deps.forEach(dep => dependencies.add(dep));
+      }
+    }
+  }
+  
+  return { services, dependencies };
+}
+
+// ============================================================
 // BUILD SERVICE MAPPING
 // ============================================================
 
 /**
  * Builds a flat map of "project.service" -> "renamedService".
  * This single source of truth is used throughout the merge.
- * Handles service merges defined in config.services.merge.
+ * Handles:
+ * 1. Project-level merges (groups of projects that share service names)
+ * 2. Service-level merges (specific services that get merged)
+ * 3. Conflict resolution (only rename when necessary)
  */
 function buildServiceMapping(
   projects: LoadedProject[],
   config: Config
 ): Record<string, string> {
   const mapping: Record<string, string> = {};
+  const projectGroups = buildProjectGroups(config);
+  
+  // Track service names across all projects to detect conflicts
+  const serviceNameCounts: Record<string, string[]> = {}; // serviceName -> [project.service, ...]
+  
+  for (const project of projects) {
+    for (const serviceName of Object.keys(project.compose.services ?? {})) {
+      if (!serviceNameCounts[serviceName]) {
+        serviceNameCounts[serviceName] = [];
+      }
+      serviceNameCounts[serviceName].push(`${project.name}.${serviceName}`);
+    }
+  }
 
-  // First, process explicitly merged services
+  // First, process explicitly merged services (service-level merges)
   for (const [mergedName, sources] of Object.entries(
     config.services?.merge ?? {}
   )) {
@@ -323,12 +397,71 @@ function buildServiceMapping(
     }
   }
 
-  // Then, rename all remaining (non-merged) services
+  // Then, process projects grouped together (project-level merges)
+  const processedGroups = new Set<string>();
   for (const project of projects) {
+    const groupName = projectGroups[project.name];
+    
+    if (groupName && !processedGroups.has(groupName)) {
+      processedGroups.add(groupName);
+      
+      // Collect all services and dependencies in this group
+      const { services, dependencies } = collectGroupServices(
+        projects,
+        groupName,
+        projectGroups
+      );
+      
+      // For services in merged projects:
+      // - Keep original name if no conflict within the group
+      // - Rename only if there's a conflict with another project outside the group
+      for (const project of projects) {
+        if (projectGroups[project.name] !== groupName) continue;
+        
+        for (const serviceName of Object.keys(project.compose.services ?? {})) {
+          const key = `${project.name}.${serviceName}`;
+          
+          // Skip if already mapped (e.g., by service-level merge)
+          if (mapping[key]) continue;
+          
+          // Count how many times this service name appears in the group
+          const inGroupCount = serviceNameCounts[serviceName].filter(
+            k => {
+              const projName = k.split('.')[0];
+              return projectGroups[projName] === groupName;
+            }
+          ).length;
+          
+          // If service appears multiple times in the same group, we need to rename for uniqueness
+          if (inGroupCount > 1) {
+            mapping[key] = applyNaming(project.name, serviceName, project.config.naming);
+          } else {
+            // Keep original name for services in merged project groups
+            mapping[key] = serviceName;
+          }
+        }
+      }
+    }
+  }
+
+  // Finally, rename all remaining (non-merged) services from standalone projects
+  for (const project of projects) {
+    // Skip if project is part of a merged group (already handled above)
+    if (projectGroups[project.name]) continue;
+    
     for (const serviceName of Object.keys(project.compose.services ?? {})) {
       const key = `${project.name}.${serviceName}`;
       if (!mapping[key]) {
-        mapping[key] = applyNaming(project.name, serviceName, project.config.naming);
+        // Check if this service name conflicts with any other project
+        const conflicts = serviceNameCounts[serviceName].length > 1;
+        
+        if (conflicts) {
+          // Rename to avoid conflict
+          mapping[key] = applyNaming(project.name, serviceName, project.config.naming);
+        } else {
+          // No conflict, keep original name
+          mapping[key] = serviceName;
+        }
       }
     }
   }
@@ -337,13 +470,49 @@ function buildServiceMapping(
 }
 
 /** Builds a map of "project.volume" -> "renamedVolume". */
-function buildVolumeMapping(projects: LoadedProject[]): Record<string, string> {
+function buildVolumeMapping(
+  projects: LoadedProject[],
+  projectGroups: Record<string, string>
+): Record<string, string> {
   const mapping: Record<string, string> = {};
+  const volumeNameCounts: Record<string, string[]> = {};
+  
+  // Count volume name occurrences
+  for (const project of projects) {
+    for (const volumeName of Object.keys(project.compose.volumes ?? {})) {
+      if (!volumeNameCounts[volumeName]) {
+        volumeNameCounts[volumeName] = [];
+      }
+      volumeNameCounts[volumeName].push(`${project.name}.${volumeName}`);
+    }
+  }
 
   for (const project of projects) {
     for (const volumeName of Object.keys(project.compose.volumes ?? {})) {
       const key = `${project.name}.${volumeName}`;
-      mapping[key] = applyNaming(project.name, volumeName, project.config.naming);
+      const groupName = projectGroups[project.name];
+      
+      // If in a merged group, keep original name unless there's a conflict within the group
+      if (groupName) {
+        const inGroupCount = volumeNameCounts[volumeName].filter(
+          k => {
+            const projName = k.split('.')[0];
+            return projectGroups[projName] === groupName;
+          }
+        ).length;
+        
+        if (inGroupCount > 1) {
+          mapping[key] = applyNaming(project.name, volumeName, project.config.naming);
+        } else {
+          mapping[key] = volumeName;
+        }
+      } else {
+        // Standalone project: only rename if there's a conflict
+        const conflicts = volumeNameCounts[volumeName].length > 1;
+        mapping[key] = conflicts 
+          ? applyNaming(project.name, volumeName, project.config.naming)
+          : volumeName;
+      }
     }
   }
 
@@ -534,13 +703,25 @@ function resolvePorts(
  */
 function mergeNetworks(
   config: Config,
-  projects: LoadedProject[]
+  projects: LoadedProject[],
+  projectGroups: Record<string, string>
 ): {
   mergedNetworks: Record<string, unknown>;
   networkAssignments: Record<string, string>;
 } {
   const mergedNetworks: Record<string, unknown> = {};
   const networkAssignments: Record<string, string> = {};
+  const networkNameCounts: Record<string, string[]> = {};
+  
+  // Count network name occurrences
+  for (const project of projects) {
+    for (const networkName of Object.keys(project.compose.networks ?? {})) {
+      if (!networkNameCounts[networkName]) {
+        networkNameCounts[networkName] = [];
+      }
+      networkNameCounts[networkName].push(`${project.name}.${networkName}`);
+    }
+  }
 
   // Process explicitly shared network merges defined in config
   for (const [mergedName, sources] of Object.entries(
@@ -553,14 +734,36 @@ function mergeNetworks(
     }
   }
 
-  // Rename all remaining (non-shared) project networks to avoid collisions
+  // Rename remaining networks, respecting project groups
   for (const project of projects) {
     for (const [networkName, networkConfig] of Object.entries(
       project.compose.networks ?? {}
     )) {
       const key = `${project.name}.${networkName}`;
       if (!networkAssignments[key]) {
-        const renamed = applyNaming(project.name, networkName, project.config.naming);
+        const groupName = projectGroups[project.name];
+        
+        let renamed: string;
+        if (groupName) {
+          // In a merged group: keep original name unless there's a conflict within the group
+          const inGroupCount = networkNameCounts[networkName].filter(
+            k => {
+              const projName = k.split('.')[0];
+              return projectGroups[projName] === groupName;
+            }
+          ).length;
+          
+          renamed = inGroupCount > 1 
+            ? applyNaming(project.name, networkName, project.config.naming)
+            : networkName;
+        } else {
+          // Standalone project: only rename if there's a conflict
+          const conflicts = networkNameCounts[networkName].length > 1;
+          renamed = conflicts 
+            ? applyNaming(project.name, networkName, project.config.naming)
+            : networkName;
+        }
+        
         networkAssignments[key] = renamed;
         mergedNetworks[renamed] = networkConfig ?? {};
       }
@@ -984,10 +1187,13 @@ function runMerge(
   // Apply extends configuration before building mappings
   applyExtends(config, projects);
 
+  // Build project groups for merged compose files
+  const projectGroups = buildProjectGroups(config);
+
   // Build all name mappings upfront for consistent cross-references
   const serviceMapping = buildServiceMapping(projects, config);
-  const volumeMapping = buildVolumeMapping(projects);
-  const { mergedNetworks, networkAssignments } = mergeNetworks(config, projects);
+  const volumeMapping = buildVolumeMapping(projects, projectGroups);
+  const { mergedNetworks, networkAssignments } = mergeNetworks(config, projects, projectGroups);
   const mergedVolumes = mergeVolumes(projects, volumeMapping);
 
   // usedPorts tracks claimed host ports across all services (no global mutable

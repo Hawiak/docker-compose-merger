@@ -1,55 +1,38 @@
 version: "3.9"
 services:
-  app1:
-    image: my-app:latest
-    container_name: app1
+  api:
+    image: my-api:latest
     ports:
-      - 8080:8080
+      - 3000:3000
     depends_on:
-      - db1
+      - postgres
+      - redis
     environment:
-      DB_HOST: db1
-      APP_NAME: myapp
-      DEBUG: "true"
+      DB_HOST: postgres
+      REDIS_HOST: redis
     networks:
       - shared
-  db1:
-    image: mysql:8
-    container_name: mysql1
-    ports:
-      - 3306:3306
-    environment:
-      MYSQL_ROOT_PASSWORD: secret
-    volumes:
-      - mysql-data1:/var/lib/mysql
-    networks:
-      - shared
-  app2:
-    image: my-app:latest
-    container_name: app2
-    ports:
-      - 8081:8080
-    depends_on:
-      db2:
-        condition: service_healthy
-    environment:
-      DB_HOST: db2
-      APP_NAME: myapp2
-    networks:
-      - shared
-  db2:
-    image: postgres:16
-    container_name: postgres2
+    container_name: api
+  postgres:
+    image: postgres:15
     ports:
       - 5432:5432
     environment:
       POSTGRES_PASSWORD: secret
+      POSTGRES_DB: myapp
     volumes:
-      - pg-data2:/var/lib/postgresql/data
+      - pg-data:/var/lib/postgresql/data
     networks:
       - shared
+    container_name: postgres
+  redis:
+    image: redis:alpine
+    ports:
+      - 6379:6379
+    networks:
+      - shared
+    container_name: redis
 networks:
   shared: {}
 volumes:
-  mysql-data1: {}
-  pg-data2: {}
+  pg-data: {}

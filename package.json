@@ -32,11 +32,11 @@
   "author": "Harm Akkerman <harm_akkerman@hotmail.com>",
   "license": "MIT",
   "dependencies": {
-    "yaml": "^2.4.0"
+    "yaml": "^2.8.2"
   },
   "devDependencies": {
     "@types/node": "^20.19.33",
-    "typescript": "^5.4.0"
+    "typescript": "^5.9.3"
   },
   "engines": {
     "node": ">=14.0.0"

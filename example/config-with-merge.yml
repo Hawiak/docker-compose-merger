@@ -1,0 +1,51 @@
+version: 1
+
+# This config demonstrates PROJECT-LEVEL MERGING
+# By grouping dc1 and dc2 into 'shared_stack', services keep their original names
+# This is useful when you want to add an app to a database without changing hostnames
+
+merge:
+  shared_stack:
+    - dc1
+    - dc2
+
+projects:
+
+  dc1:
+    file: ./docker/dc1.yml
+    naming:
+      strategy: suffix
+      value: "1"
+
+  dc2:
+    file: ./docker/dc2.yml
+    naming:
+      strategy: suffix
+      value: "2"
+
+networks:
+  merge:
+    shared:
+      - dc1.default
+      - dc2.default
+
+environment:
+  rewriteServiceNames: true
+  patterns:
+    - DB_HOST
+    - "*_HOST"
+    - "*_SERVICE"
+
+remove:
+  build: true
+
+# Since dc1 and dc2 both have 'app' and 'db' services, there will be conflicts
+# The second occurrence will be renamed (app2, db2) to avoid collision
+# But within each compose file, references remain intact
+
+run:
+  up:
+    - "-d"
+  logs:
+    - "-f"
+    - "--tail=100"
