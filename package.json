@@ -1,6 +1,6 @@
 {
   "name": "docker-compose-merger",
-  "version": "1.0.0",
+  "version": "3.0.0",
   "description": "Merge multiple Docker Compose files into one with service merging and network consolidation",
   "main": "merge.js",
   "bin": {
